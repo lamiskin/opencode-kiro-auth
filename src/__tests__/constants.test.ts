@@ -53,7 +53,6 @@ describe('isLongContextModel', () => {
       'claude-opus-4-5-thinking',
       'claude-sonnet-4-5',
       'claude-sonnet-4-5-thinking',
-      'claude-sonnet-4',
       'claude-haiku-4-5'
     ]
     for (const model of standard200k) {

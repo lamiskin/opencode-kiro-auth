@@ -146,15 +146,15 @@ Some text without a table.
       expect(catalog.has('claude-fable-5.1supsup')).toBe(false)
     })
 
-    test('maps "Claude Sonnet 4.0" to the claude-sonnet-4 id', () => {
+    test('maps "Claude Haiku 4.0" to the claude-haiku-4 id', () => {
       const markdown = `
 | Model | Context | Cost |
 |-------|:-------:|:----:|
-| **Claude Sonnet 4.0** | 200K | 1.3x |
+| **Claude Haiku 4.0** | 200K | 0.4x |
 `
       const catalog = parseModelsMarkdown(markdown)
 
-      expect(catalog.get('claude-sonnet-4')?.rate).toBe('1.3x')
+      expect(catalog.get('claude-haiku-4')?.rate).toBe('0.4x')
     })
 
     test('keeps bundled long-context tier for rows parsed from the table', () => {
@@ -302,7 +302,6 @@ Some text without a table.
         'claude-sonnet-5',
         'claude-sonnet-4-6',
         'claude-sonnet-4-5',
-        'claude-sonnet-4',
         'claude-haiku-4-5',
         'gpt-5.6-sol',
         'gpt-5.6-terra',
@@ -335,7 +334,6 @@ Some text without a table.
       const sonnetRate = getModelRate('claude-sonnet-5')
       expect(getModelRate('claude-sonnet-4-6')).toBe(sonnetRate)
       expect(getModelRate('claude-sonnet-4-5')).toBe(sonnetRate)
-      expect(getModelRate('claude-sonnet-4')).toBe(sonnetRate)
     })
   })
 })
