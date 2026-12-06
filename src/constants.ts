@@ -102,7 +102,6 @@ export const MODEL_MAPPING: Record<string, string> = {
   'claude-haiku-5-5-100k': 'claude-haiku-5.5',
   'claude-haiku-5-5-100k-thinking': 'claude-haiku-5.5',
   // Claude Sonnet
-  'claude-sonnet-4': 'claude-sonnet-4',
   'claude-sonnet-4-5': 'claude-sonnet-4.5',
   'claude-sonnet-4-5-thinking': 'claude-sonnet-4.5',
   'claude-sonnet-4-6': 'claude-sonnet-4.6',
@@ -135,6 +134,7 @@ export const MODEL_MAPPING: Record<string, string> = {
   'minimax-m2.5': 'minimax-m2.5',
   'minimax-m2.1': 'minimax-m2.1',
   'qwen3-coder-next': 'qwen3-coder-next',
+  'amazon-ergo': 'amazon-ergo',
   // Kimi
   'kimi-k3': 'kimi-k3',
   'kimi-k3-thinking': 'kimi-k3',

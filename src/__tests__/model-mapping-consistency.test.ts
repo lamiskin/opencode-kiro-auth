@@ -4,6 +4,7 @@ import {
   clearModelCatalog,
   getAvailableModelIds,
   getModelCatalogEntry,
+  getModelContextWindow,
   getModelRate,
   initializeModelCatalog,
   parseModelsMarkdown
@@ -27,11 +28,20 @@ describe('model-mapping-consistency', () => {
       }
     })
 
+    test('amazon-ergo resolves: mapping, catalog entry, 1.2x rate, 1M context', () => {
+      initializeModelCatalog()
+      expect(MODEL_MAPPING['amazon-ergo']).toBe('amazon-ergo')
+      expect(resolveKiroModel('amazon-ergo')).toBe('amazon-ergo')
+      expect(getModelCatalogEntry('amazon-ergo')).toBeDefined()
+      expect(getModelRate('amazon-ergo')).toBe('1.2x')
+      expect(getModelContextWindow('amazon-ergo')).toBe(1000000)
+    })
+
     test('supported Claude, GPT, and open-weight models resolve to catalog entries', () => {
       // These are the actively-used, non-legacy models that should always resolve
       const activeModels = [
         'claude-haiku-4-5',
-        'claude-sonnet-4',
+        'claude-sonnet-4-6',
         'claude-sonnet-5',
         'claude-opus-4-8',
         'claude-opus-5',
@@ -66,7 +76,7 @@ describe('model-mapping-consistency', () => {
     test('active claude models have non-default rates', () => {
       const claudeModels = [
         'claude-haiku-4-5',
-        'claude-sonnet-4',
+        'claude-sonnet-4-6',
         'claude-sonnet-5',
         'claude-opus-4-8',
         'claude-opus-5',
@@ -108,8 +118,8 @@ describe('model-mapping-consistency', () => {
     })
 
     test('sonnet base model resolves to catalog', () => {
-      const resolved = resolveKiroModel('claude-sonnet-4')
-      expect(resolved).toBe('claude-sonnet-4')
+      const resolved = resolveKiroModel('claude-sonnet-4-6')
+      expect(resolved).toBe('claude-sonnet-4.6')
 
       const entry = getModelCatalogEntry(resolved)
       expect(entry).toBeDefined()

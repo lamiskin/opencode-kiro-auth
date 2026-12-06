@@ -19,7 +19,6 @@ const KIRO_DOCS_MODELS = [
   { id: 'claude-sonnet-5-5', context: 1000000, rate: '1.3x', hasThinking: true, isOpenAI: false },
   { id: 'claude-sonnet-4-6', context: 1000000, rate: '1.3x', hasThinking: true, isOpenAI: false },
   { id: 'claude-sonnet-4-5', context: 200000, rate: '1.3x', hasThinking: true, isOpenAI: false },
-  { id: 'claude-sonnet-4', context: 200000, rate: '1.3x', hasThinking: false, isOpenAI: false },
   { id: 'claude-fable-5-1', context: 1000000, rate: '6x', hasThinking: true, isOpenAI: false },
   { id: 'claude-haiku-4-5', context: 200000, rate: '0.4x', hasThinking: false, isOpenAI: false },
   // Two-tier pricing for Haiku 5.5: ≤100K at 0.06x, >100K at 0.3x. Rate shown is short-context tier.
@@ -29,6 +28,7 @@ const KIRO_DOCS_MODELS = [
   { id: 'glm-5', context: 200000, rate: '0.5x', hasThinking: false, isOpenAI: false },
   { id: 'minimax-m2.1', context: 200000, rate: '0.15x', hasThinking: false, isOpenAI: false },
   { id: 'qwen3-coder-next', context: 256000, rate: '0.05x', hasThinking: false, isOpenAI: false },
+  { id: 'amazon-ergo', context: 1000000, rate: '1.2x', hasThinking: false, isOpenAI: false },
   { id: 'kimi-k3', context: 1000000, rate: '2.4x', hasThinking: true, isOpenAI: false },
   { id: 'grok-4-7', context: 500000, rate: '2.7x', hasThinking: false, isOpenAI: false },
   { id: 'auto', context: null, rate: '1.0x', hasThinking: false, isOpenAI: false }
@@ -164,7 +164,8 @@ describe('kiro.dev documentation sync', () => {
       'claude-sonnet-5',
       'deepseek-3.2',
       'minimax-m2.5',
-      'qwen3-coder-next'
+      'qwen3-coder-next',
+      'amazon-ergo'
     ]
 
     for (const model of openAIModels) {

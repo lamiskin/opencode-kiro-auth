@@ -83,7 +83,6 @@ const BUNDLED_MODEL_CATALOG: ModelCatalogEntry[] = [
   { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', rate: '1.3x', context: 1000000 },
   { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', rate: '1.3x', context: 200000 },
   { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', rate: '1.3x', context: 200000 },
-  { id: 'claude-sonnet-4', name: 'Claude Sonnet 4.0', rate: '1.3x', context: 200000 },
 
   // Claude Fable
   { id: 'claude-fable-5-1', name: 'Claude Fable 5.1', rate: '6x', context: 1000000 },
@@ -106,6 +105,7 @@ const BUNDLED_MODEL_CATALOG: ModelCatalogEntry[] = [
   { id: 'glm-5', name: 'GLM-5', rate: '0.5x', context: 200000 },
   { id: 'minimax-m2.1', name: 'MiniMax M2.1', rate: '0.15x', context: 200000 },
   { id: 'qwen3-coder-next', name: 'Qwen3 Coder Next', rate: '0.05x', context: 256000 },
+  { id: 'amazon-ergo', name: 'Amazon Ergo', rate: '1.2x', context: 1000000 },
 
   // Kimi
   { id: 'kimi-k3', name: 'Kimi K3', rate: '2.4x', context: 1000000 },

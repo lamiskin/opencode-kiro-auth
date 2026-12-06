@@ -63,12 +63,6 @@ interface ModelCapabilities {
  */
 export const MODEL_CAPABILITIES: Record<string, ModelCapabilities> = {
   auto: { name: 'Auto', limit: CONTEXT_200K, modalities: MULTIMODAL },
-  'claude-sonnet-4': {
-    name: 'Claude Sonnet 4.0',
-    limit: CONTEXT_200K,
-    modalities: MULTIMODAL,
-    thinking: true
-  },
   'claude-sonnet-4-5': {
     name: 'Claude Sonnet 4.5',
     limit: CONTEXT_200K,
@@ -184,6 +178,11 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapabilities> = {
   'qwen3-coder-next': {
     name: 'Qwen3 Coder Next',
     limit: CONTEXT_256K,
+    modalities: TEXT_ONLY
+  },
+  'amazon-ergo': {
+    name: 'Amazon Ergo',
+    limit: CONTEXT_1M,
     modalities: TEXT_ONLY
   },
 
