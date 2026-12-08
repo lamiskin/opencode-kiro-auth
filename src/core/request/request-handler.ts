@@ -563,23 +563,37 @@ export class RequestHandler {
     return success
   }
 
+  private async resyncAndCheck(): Promise<boolean> {
+    if (this.config.auto_sync_kiro_cli) {
+      await syncFromKiroCli()
+    }
+    this.repository.invalidateCache()
+    const accounts = await this.repository.findAll()
+    for (const acc of accounts) {
+      this.accountManager.addAccount(acc)
+    }
+    return this.hasUsableAccount(accounts)
+  }
+
   private async performReauth(): Promise<boolean> {
     if (!this.port) return false
 
     const notify = this.port.notify
     try {
+      // A Kiro CLI login or a background token refresh may have already fixed
+      // the account since it was marked unhealthy; recheck before asking the
+      // host to run its (possibly unimplemented) interactive re-auth flow.
+      if (await this.resyncAndCheck()) {
+        notify('Re-authentication successful.', 'success')
+        return true
+      }
+
       notify('Session expired. Re-authenticating...', 'warning')
 
       // Delegate re-authorization to the host via HostPort
       await this.port.reauthorize()
 
-      this.repository.invalidateCache()
-      const accounts = await this.repository.findAll()
-      for (const acc of accounts) {
-        this.accountManager.addAccount(acc)
-      }
-
-      if (!this.hasUsableAccount(accounts)) {
+      if (!(await this.resyncAndCheck())) {
         logger.warn('Re-auth completed but no usable Kiro account was found')
         notify('Re-authentication completed but no usable Kiro account was found.', 'error')
         return false
