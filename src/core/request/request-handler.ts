@@ -147,7 +147,7 @@ export class RequestHandler {
       }
 
       if (this.allAccountsPermanentlyUnhealthy()) {
-        const reauthed = await this.triggerReauth()
+        const reauthed = await this.triggerReauth(true)
         if (!reauthed) {
           throw new Error('All accounts are permanently unhealthy. Please re-authenticate.')
         }
@@ -156,7 +156,9 @@ export class RequestHandler {
 
       let acc = await this.accountSelector.selectHealthyAccount(notify).catch(async (e) => {
         if (e instanceof Error && e.message.includes('reauth required')) {
-          const reauthed = await this.triggerReauth()
+          // Rate-limited or temporarily unhealthy accounts aren't fixed by a Kiro CLI
+          // resync, so skip that precheck here and fail the same way as before.
+          const reauthed = await this.triggerReauth(false)
           if (!reauthed)
             throw new Error('All accounts are unhealthy or rate-limited. Please re-authenticate.')
           return null
@@ -541,7 +543,7 @@ export class RequestHandler {
     )
   }
 
-  private async triggerReauth(): Promise<boolean> {
+  private async triggerReauth(allowResyncPrecheck: boolean): Promise<boolean> {
     if (!this.port) return false
 
     const notify = this.port.notify
@@ -555,7 +557,7 @@ export class RequestHandler {
       return this.reauthInFlight
     }
 
-    this.reauthInFlight = this.performReauth()
+    this.reauthInFlight = this.performReauth(allowResyncPrecheck)
     const success = await this.reauthInFlight.finally(() => {
       this.reauthInFlight = null
     })
@@ -563,29 +565,35 @@ export class RequestHandler {
     return success
   }
 
-  private async resyncAndCheck(): Promise<boolean> {
-    if (this.config.auto_sync_kiro_cli) {
-      await syncFromKiroCli()
-    }
+  private async recheckSelectable(): Promise<boolean> {
     this.repository.invalidateCache()
     const accounts = await this.repository.findAll()
     for (const acc of accounts) {
       this.accountManager.addAccount(acc)
     }
-    return this.hasUsableAccount(accounts)
+    return this.hasSelectableAccount(accounts)
   }
 
-  private async performReauth(): Promise<boolean> {
+  private async resyncFromKiroCliAndCheck(): Promise<boolean> {
+    if (this.config.auto_sync_kiro_cli) {
+      await syncFromKiroCli()
+    }
+    return this.recheckSelectable()
+  }
+
+  private async performReauth(allowResyncPrecheck: boolean): Promise<boolean> {
     if (!this.port) return false
 
     const notify = this.port.notify
     try {
-      // A Kiro CLI login or a background token refresh may have already fixed
-      // the account since it was marked unhealthy; recheck before asking the
-      // host to run its (possibly unimplemented) interactive re-auth flow.
-      if (await this.resyncAndCheck()) {
-        notify('Re-authentication successful.', 'success')
-        return true
+      if (allowResyncPrecheck) {
+        // A Kiro CLI login or a background token refresh may have already fixed
+        // the account since it was marked permanently unhealthy; recheck before
+        // asking the host to run its (possibly unimplemented) interactive re-auth flow.
+        if (await this.resyncFromKiroCliAndCheck()) {
+          notify('Credentials recovered from Kiro CLI sync.', 'success')
+          return true
+        }
       }
 
       notify('Session expired. Re-authenticating...', 'warning')
@@ -593,7 +601,7 @@ export class RequestHandler {
       // Delegate re-authorization to the host via HostPort
       await this.port.reauthorize()
 
-      if (!(await this.resyncAndCheck())) {
+      if (!(await this.recheckSelectable())) {
         logger.warn('Re-auth completed but no usable Kiro account was found')
         notify('Re-authentication completed but no usable Kiro account was found.', 'error')
         return false
@@ -607,10 +615,13 @@ export class RequestHandler {
     }
   }
 
-  private hasUsableAccount(accounts: ManagedAccount[]): boolean {
+  private hasSelectableAccount(accounts: ManagedAccount[]): boolean {
     const now = Date.now()
     return accounts.some(
-      (acc) => acc.isHealthy && acc.expiresAt > now && !isPermanentError(acc.unhealthyReason)
+      (acc) =>
+        acc.isHealthy &&
+        !isPermanentError(acc.unhealthyReason) &&
+        !(acc.rateLimitResetTime && acc.rateLimitResetTime > now)
     )
   }
 

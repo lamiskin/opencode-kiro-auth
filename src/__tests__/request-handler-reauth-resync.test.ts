@@ -67,10 +67,19 @@ function makeAccount(overrides: Partial<ManagedAccount> = {}): ManagedAccount {
   } as ManagedAccount
 }
 
-function harness(findAllResult: () => ManagedAccount[], reauthorize: () => Promise<void>) {
+function harness(
+  findAllResult: () => ManagedAccount[],
+  reauthorize: () => Promise<void>,
+  opts: {
+    initialAccounts?: ManagedAccount[]
+    selectHealthyAccount?: (
+      accountManager: InstanceType<typeof AccountManager>
+    ) => () => Promise<any>
+  } = {}
+) {
   clearSdkClientCache()
-  const unhealthyAccount = makeAccount()
-  const accountManager = new AccountManager([unhealthyAccount], 'sticky')
+  const initialAccounts = opts.initialAccounts ?? [makeAccount()]
+  const accountManager = new AccountManager(initialAccounts, 'sticky')
   const repository: any = {
     invalidateCache: () => {},
     findAll: async () => findAllResult(),
@@ -98,10 +107,12 @@ function harness(findAllResult: () => ManagedAccount[], reauthorize: () => Promi
   })
 
   handler.accountSelector = {
-    selectHealthyAccount: async () => {
-      const [acc] = accountManager.getAccounts()
-      return acc
-    }
+    selectHealthyAccount: opts.selectHealthyAccount
+      ? opts.selectHealthyAccount(accountManager)
+      : async () => {
+          const [acc] = accountManager.getAccounts()
+          return acc
+        }
   }
   handler.tokenRefresher = {
     refreshIfNeeded: async (selected: any) => ({ account: selected, shouldContinue: false }),
@@ -150,7 +161,7 @@ describe('RequestHandler re-auth resync recovery', () => {
 
     expect(response.status).toBe(200)
     expect(getReauthorizeCalls()).toBe(0)
-    expect(syncFromKiroCliCalls).toBeGreaterThan(0)
+    expect(syncFromKiroCliCalls).toBe(1)
     expect(accountManager.getAccounts()[0].isHealthy).toBe(true)
   })
 
@@ -168,5 +179,86 @@ describe('RequestHandler re-auth resync recovery', () => {
     )
 
     expect(getReauthorizeCalls()).toBe(1)
+  })
+
+  test('recovers an account whose refresh token is fine but whose access token had expired, without calling reauthorize', async () => {
+    const recoveredButExpiredAccess = makeAccount({
+      isHealthy: true,
+      unhealthyReason: undefined,
+      failCount: 0,
+      expiresAt: Date.now() - 1000
+    })
+    const { handler, accountManager, getReauthorizeCalls } = harness(
+      () => [recoveredButExpiredAccess],
+      async () => {
+        throw new Error('Re-authorization not yet implemented in v2 adapter.')
+      }
+    )
+
+    const response = await request(handler)
+
+    expect(response.status).toBe(200)
+    expect(getReauthorizeCalls()).toBe(0)
+    expect(accountManager.getAccounts()[0].isHealthy).toBe(true)
+  })
+
+  test('rate-limited accounts fail fast through the reauth-required path without a Kiro CLI resync', async () => {
+    const rateLimited = makeAccount({
+      isHealthy: true,
+      unhealthyReason: undefined,
+      failCount: 0,
+      rateLimitResetTime: Date.now() + 3600000
+    })
+    const { handler, getReauthorizeCalls } = harness(
+      () => [rateLimited],
+      async () => {
+        throw new Error('Re-authorization not yet implemented in v2 adapter.')
+      },
+      {
+        initialAccounts: [rateLimited],
+        selectHealthyAccount: () => async () => {
+          throw new Error('reauth required')
+        }
+      }
+    )
+
+    await expect(request(handler)).rejects.toThrow(
+      'All accounts are unhealthy or rate-limited. Please re-authenticate.'
+    )
+
+    expect(getReauthorizeCalls()).toBe(1)
+    expect(syncFromKiroCliCalls).toBe(0)
+  })
+
+  test('selects the recovered account when only one of two permanently-unhealthy accounts comes back', async () => {
+    const stillUnhealthy = makeAccount({ id: 'acc-1' })
+    const recovered = makeAccount({
+      id: 'acc-2',
+      isHealthy: true,
+      unhealthyReason: undefined,
+      failCount: 0
+    })
+    const { handler, accountManager, getReauthorizeCalls } = harness(
+      () => [stillUnhealthy, recovered],
+      async () => {
+        throw new Error('Re-authorization not yet implemented in v2 adapter.')
+      },
+      {
+        initialAccounts: [makeAccount({ id: 'acc-1' }), makeAccount({ id: 'acc-2' })],
+        selectHealthyAccount: (accountManager) => async () => {
+          const healthy = accountManager.getAccounts().find((a: ManagedAccount) => a.isHealthy)
+          if (!healthy) throw new Error('reauth required')
+          return healthy
+        }
+      }
+    )
+
+    const response = await request(handler)
+
+    expect(response.status).toBe(200)
+    expect(getReauthorizeCalls()).toBe(0)
+    const accounts = accountManager.getAccounts()
+    expect(accounts.find((a: ManagedAccount) => a.id === 'acc-1')?.isHealthy).toBe(false)
+    expect(accounts.find((a: ManagedAccount) => a.id === 'acc-2')?.isHealthy).toBe(true)
   })
 })
