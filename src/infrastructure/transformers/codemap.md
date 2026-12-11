@@ -1,56 +1,62 @@
 # src/infrastructure/transformers/
-
 ## Responsibility
 
-Pure transforms between OpenAI/Anthropic-style chat payloads and the CodeWhisperer (Kiro) wire format. Covers:
+Pure transforms between OpenAI/Anthropic-style chat payloads and the CodeWhisperer (Kiro) wire format. Two sides:
 
-- Request side: tool schema conversion, tool name aliasing, conversation history construction, trimming, and cleanup.
-- Response side: AWS event-stream frame extraction, bracket-style `[Called x with args: {...}]` tool call parsing, and reverse tool name mapping.
+- Request: tool schema conversion and name aliasing (`tool-transformer.ts`), message normalization (`message-transformer.ts`), conversation history construction, trimming and sanitizing (`history-builder.ts`).
+- Response: AWS event-stream frame extraction (`event-stream-parser.ts`) and bracket-style `[Called x with args: {...}]` tool call parsing (`tool-call-parser.ts`).
 
-No I/O, no network, no SDK calls. Stateless except for the per-request `ToolNameRegistry`.
+No I/O, no network, no SDK calls. Only per-request state is the `ToolNameRegistry` built by the caller. Logging goes through `plugin/logger.js` (`trimHistory` warns on a bad first entry).
 
-## Design (patterns, abstractions, interfaces)
+## Design
 
-- `ToolNameRegistry` (tool-transformer.ts): interface `{ toWire(name), toOriginalMap() }`, built by `createToolNameRegistry(tools)`. Request-scoped on purpose so concurrent requests cannot share alias maps.
-- Alias scheme: names matching `SAFE_TOOL_NAME_PATTERN` (`^[A-Za-z][A-Za-z0-9_]{0,63}$`) pass through. Others become `<stem>_<sha256[0..32]>` via `generatedAlias`, retrying up to 1024 attempts on collision. Safe names are reserved before generated aliases.
-- `restoreToolName(name, map)` is the inverse lookup, guarded with `hasOwnProperty`.
-- Schema reduction: `sanitizeCodeWhispererSchema` → recursive `sanitizeSchemaNode` with `depth` cap (`CODEWHISPERER_SCHEMA_MAX_DEPTH = 32`), a `WeakSet` ancestor guard against cycles, and local `$ref` resolution via `resolveLocalReference` (JSON pointer). `allOf` is merged via `mergeSchemas`. `anyOf`/`oneOf` is kept only when it reduces to one unique non-null branch. Otherwise only parent constraints survive.
-- `truncateCodePoints` caps descriptions at 1024 code points.
-- Dedup: `deduplicateToolCalls` (by `toolUseId`), `deduplicateToolResults` (by `toolUseId`).
-- History is a state machine over alternating `userInputMessage` / `assistantResponseMessage` entries. `sanitizeHistory` enforces valid tool_use → tool_result adjacency and strips a leading non-tool-result user turn.
-- Hysteresis trimming: `trimHistory` drops in 60-entry blocks, or exactly to cap when `exact=true` (reactive retry). Pairs are kept intact by extending `toDrop` by 2 when a cut would orphan a tool_use/tool_result.
-- Message merging: `mergeAdjacentMessages` coalesces same-role neighbours. `buildHistory` merges consecutive assistant turns and inserts `[system: conversation continues]` placeholders where Kiro requires alternation.
+- Request-scoped registry: `ToolNameRegistry` interface `{ toWire, toOriginalMap }` from `createToolNameRegistry(tools)`. Built per request so alias maps are not shared across concurrent requests.
+- Alias scheme: names matching `SAFE_TOOL_NAME_PATTERN` (`^[A-Za-z][A-Za-z0-9_]{0,63}$`) pass through unchanged. Other names become `<stem>_<sha256 hex[0..32]>` via `generatedAlias`, with up to 1024 attempts on collision. Safe names are registered first so a generated alias cannot shadow them.
+- `restoreToolName(name, map)` is the inverse lookup, guarded by `hasOwnProperty`.
+- Schema reduction: `sanitizeCodeWhispererSchema` calls recursive `sanitizeSchemaNode` with a depth cap (`CODEWHISPERER_SCHEMA_MAX_DEPTH = 32`) and a `WeakSet` ancestor guard for cycles. Local `$ref` is resolved by `resolveLocalReference` (JSON pointer, `#/` only). `allOf` is merged with `mergeSchemas`. `anyOf`/`oneOf` is kept only when it reduces to one unique non-null branch. Otherwise only parent constraints remain. Output is normalized by `finalizeSchema`. Top-level non-object schemas fall back to `{ type: 'object', properties: {} }`.
+- Descriptions are capped at `CODEWHISPERER_DESCRIPTION_MAX_LENGTH = 1024` code points by `truncateCodePoints`.
+- Dedup: `deduplicateToolResults` and `deduplicateToolCalls` keep the first entry per `toolUseId`.
+- History is built as alternating `userInputMessage` / `assistantResponseMessage` entries. `buildHistory` merges consecutive assistant turns and inserts `[system: conversation continues]` where alternation is required.
+- Empty-user-turn guard (history-builder.ts, around lines 119-124): a user turn with no text, tool results or images gets a placeholder text. Kiro rejects such turns with HTTP 400.
+- Credits footer stripping: assistant content has `CREDITS_FOOTER_RE` (from `plugin/credits-footer.js`) removed before it is replayed (line ~181).
+- `collapseAgenticLoops` replaces the text of intermediate tool-loop assistant turns with `[system: tool calling continues]`, keeping only the first preamble.
+- `sanitizeHistory` enforces tool_use/tool_result adjacency and drops a leading user turn that has no tool results. It also drops trailing assistant turns.
+- Hysteresis trimming: `trimHistory(history, max, exact)` drops in 60-entry blocks, or exactly to the cap when `exact=true` (reactive retry). The cap has a floor of 10. The first entry is kept and gets a truncation marker. When a cut would orphan a tool_use/tool_result pair, `toDrop` grows by 2.
+- Response: `parseAwsEventStreamBuffer` scans for known JSON prefixes (`{"content":`, `{"name":`, `{"input":`, `{"stop":`, `{"contextUsagePercentage":`, `{"usage":`, `{"followupPrompt":`), brace-matches while respecting strings and escapes, and parses each frame with `parseEventLine`. It emits typed `ParsedEvent`s.
 
-## Flow (data in -> key calls -> data out)
+## Flow
 
-Request:
-1. OpenAI/Anthropic `tools[]` → `createToolNameRegistry(tools)` → `convertToolsToCodeWhisperer(tools, registry)` → `toolSpecification[]` with sanitized `inputSchema.json`.
-2. `messages[]` → `buildHistory(msgs, modelId)` → `CodeWhispererMessage[]`, then `collapseAgenticLoops` strips duplicate preambles from intermediate tool loops.
-3. `injectSystemPrompt(history, system, modelId)` prepends the system text to the first user turn.
-4. `trimHistory(history, max, exact?)` → `sanitizeHistory` if needed → `historyHasToolCalling` / `extractToolNamesFromHistory` for header decisions.
+Request (`buildHistory` and friends):
+1. `tools[]` → `createToolNameRegistry(tools)` → `convertToolsToCodeWhisperer(tools, registry)` → `toolSpecification[]` with sanitized `inputSchema.json`.
+2. `messages[]` → `buildHistory(msgs, modelId)` → `CodeWhispererMessage[]`. The result passes through `collapseAgenticLoops`.
+3. `injectSystemPrompt(history, system, modelId)` prepends the system text to the first user turn, or inserts a new user turn.
+4. `trimHistory(history, max, exact?)`, then `sanitizeHistory` if needed. `historyHasToolCalling` and `extractToolNamesFromHistory` drive header decisions.
 
 Response:
-1. Raw bytes → `parseAwsEventStreamBuffer(buffer)` → `ParsedEvent[]` (`content`, `toolUse`, `toolUseInput`, `toolUseStop`, `contextUsage`, `meteringEvent`). Frames are found by scanning for known JSON prefixes and brace-matching while respecting strings and escapes.
-2. Text content → `parseBracketToolCalls(text)` → `ToolCall[]` with generated `tool_<ts>_<rand>` ids. `cleanToolCallsFromText` removes those spans and normalizes whitespace.
-3. Names → `restoreToolName(name, toolNameMap)` back to the original tool name.
+1. Raw buffer string → `parseAwsEventStreamBuffer` → `ParsedEvent[]` (`content`, `toolUse`, `toolUseInput`, `toolUseStop`, `contextUsage`, `meteringEvent`).
+2. Text → `parseBracketToolCalls(text)` → `ToolCall[]` with ids `tool_<Date.now()>_<random>`. `cleanToolCallsFromText` removes those spans and collapses whitespace.
+3. Tool names → `restoreToolName(name, toolNameMap)`.
 
-## Integration (consumers and dependencies)
+## Integration
 
-Consumers (from import search):
-- `src/plugin/request.ts`: imports from history-builder, message-transformer, tool-transformer.
-- `src/plugin/response.ts`: `parseAwsEventStreamBuffer`, bracket parser functions.
-- `src/plugin/streaming/stream-transformer.ts` and `sdk-stream-transformer.ts`: `parseBracketToolCalls`, `restoreToolName`.
-- `src/plugin/streaming/stream-parser.ts`: `parseEventLine`.
-- `src/core/request/response-handler.ts`: `restoreToolName`.
-- Tests: `history-empty-user`, `history-trim`, `tool-compatibility`, `event-stream-parser`.
+Verified by grep of imports in `src/` (this session):
+
+Consumers:
+- `src/plugin/request.ts`: imports from `history-builder.js`, `message-transformer.js`, `tool-transformer.js`.
+- `src/plugin/response.ts`: `parseAwsEventStreamBuffer` from `event-stream-parser.js`, and bracket parser functions from `tool-call-parser.js`.
+- `src/plugin/streaming/stream-transformer.ts` and `sdk-stream-transformer.ts`: `parseBracketToolCalls` (tool-call-parser), `restoreToolName` (tool-transformer).
+- `src/plugin/streaming/stream-parser.ts`: `parseEventLine` from `event-stream-parser.js`.
+- `src/core/request/response-handler.ts`: `restoreToolName` from `tool-transformer.js`.
+- Tests: `history-empty-user`, `history-trim`, `credits-footer` (history-builder); `tool-compatibility` (tool-transformer); `event-stream-parser` (event-stream-parser).
 
 Dependencies:
-- `history-builder.ts` → `constants.js` (`KIRO_CONSTANTS.ORIGIN_AI_EDITOR`), `plugin/image-handler.js` (`extractAllImages`, `convertImagesToKiroFormat`, `extractTextFromParts`), `plugin/logger.js`, `message-transformer.js` (`getContentText`), `tool-transformer.js` (`deduplicateToolResults`).
+- `history-builder.ts` → `constants.js` (`KIRO_CONSTANTS.ORIGIN_AI_EDITOR`), `plugin/credits-footer.js` (`CREDITS_FOOTER_RE`), `plugin/image-handler.js` (`extractAllImages`, `convertImagesToKiroFormat`, `extractTextFromParts`), `plugin/logger.js`, `./message-transformer.js` (`getContentText`), `./tool-transformer.js` (`deduplicateToolResults`).
 - `tool-transformer.ts` → `node:crypto`, `plugin/types.js` (`ToolNameMap`).
 - `tool-call-parser.ts` → `plugin/types` (`ToolCall`).
-- `event-stream-parser.ts`, `message-transformer.ts`: no internal transformer deps.
+- `event-stream-parser.ts` and `message-transformer.ts`: no internal transformer imports.
 
-Known notes for maintainers:
-- `tool-call-parser.ts` dedup/clean regexes are built per call from tool names, so tool names must be regex-escaped (they are).
-- `buildHistory` calls `JSON.parse` on string `tool_calls` arguments without try/catch. A malformed argument string throws.
-- `parseBracketToolCalls` uses `Date.now()` plus `Math.random()` for ids, so ids are not deterministic across runs.
+Notes for maintainers:
+- `buildHistory` calls `JSON.parse` on string `tool_calls` arguments with no try/catch (history-builder.ts line ~173). A malformed argument string throws and fails the request. Unverified whether the caller catches it.
+- `tool-call-parser.ts` builds its dedup and clean regexes per call from tool names. Names are regex-escaped in `cleanToolCallsFromText`. `parseBracketToolCalls` itself uses a fixed pattern.
+- `parseBracketToolCalls` ids use `Date.now()` and `Math.random()`, so they are not deterministic.
+- Not verified: what the most recent `history-builder.ts` change was. I read the current file only and did not diff it. The sections on the empty-user placeholder and credits footer are what is present now.

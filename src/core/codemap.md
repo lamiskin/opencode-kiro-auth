@@ -2,13 +2,13 @@
 
 ## Responsibility
 
-Core runtime of the Kiro auth plugin. Intercepts outbound requests to the Kiro API, attaches and refreshes credentials, picks a healthy account, tracks usage, and turns upstream responses and errors into something OpenCode can consume. Barrel entry is `index.ts`, which re-exports every module in `account/`, `auth/` and `request/`. Top-level files in this folder are only the barrel; the logic lives in the three subfolders.
+Core runtime of the Kiro auth plugin. Intercepts outbound requests to the Kiro API, attaches and refreshes credentials, picks a healthy account, tracks usage, and turns upstream responses and errors into something OpenCode can consume. This folder holds one top-level file, the barrel `index.ts`, which re-exports the modules in `account/`, `auth/` and `request/`. The logic lives in those three subfolders.
 
 ## Design (patterns, abstractions, interfaces)
 
-- Class-per-concern. Each file exports one class: `RequestHandler`, `ResponseHandler`, `ErrorHandler`, `RetryStrategy` (request/), `AuthHandler`, `TokenRefresher`, `IdcAuthMethod` (auth/), `AccountSelector`, `UsageTracker` (account/).
+- Class-per-concern. Each module exports one class: `RequestHandler`, `ResponseHandler`, `ErrorHandler`, `RetryStrategy` (request/), `AuthHandler`, `TokenRefresher`, `IdcAuthMethod` (auth/), `AccountSelector`, `UsageTracker` (account/).
 - Config objects over positional args. Each class takes a typed config interface: `ErrorHandlerConfig`, `RetryConfig`, `TokenRefresherConfig`, `UsageTrackerConfig`, `AccountSelectorConfig`. Shared per-call shapes are `RequestContext`, `RetryContext`, `AccumulatedToolCall`.
-- Callback injection for UI. `ToastFunction` is declared in `account-selector.ts`, `token-refresher.ts` and `error-handler.ts`, so toasts are passed in by the caller rather than imported.
+- Callback injection for UI. `ToastFunction` is declared separately in `account-selector.ts`, `token-refresher.ts` and `error-handler.ts`. The caller passes toasts in rather than this code importing a UI module.
 - Pure helpers stay module-private. `readBody` in `error-handler.ts`, and `openBrowser`, `normalizeStartUrl`, `buildDeviceUrl` in `idc-auth-method.ts`, are not exported.
 - Retry is a decision object, not a loop. `RetryStrategy.shouldContinue(context)` returns `{ canContinue, error? }`; `createContext()` builds the initial `RetryContext`. The caller owns the loop.
 - Constants gate behaviour. `KIRO_API_PATTERN` (URL match) and `REAUTH_FAILURE_COOLDOWN_MS` (throttle for re-auth after failure) live at the top of `request-handler.ts`.
@@ -34,8 +34,8 @@ Data out: `Response` objects to OpenCode, `ManagedAccount` and `KiroAuthDetails`
 ## Integration (consumers and dependencies)
 
 Consumers:
-- No file in `src/` imports `core/index.ts`. The v1 and v2 adapters import `RequestHandler` and `AuthHandler` from their own module paths (`core/request/request-handler.js`, `core/auth/auth-handler.js`), so the barrel is currently unused.
-- `ErrorHandler` and `ResponseHandler` being used only from `RequestHandler` is not verified.
+- The barrel `index.ts` is unused. No file under `src/` imports `core/index`. Callers import submodules directly: `src/runtime.ts`, `src/adapters/v1.ts` and `src/usage.ts` import `RequestHandler`, `AuthHandler` or `TokenRefresher` from their own paths. Tests do the same.
+- `ErrorHandler` and `ResponseHandler` are imported only by `request/request-handler.ts` in non-test code. Tests import `ResponseHandler` directly (`response-handler-cache.test.ts`, `tool-compatibility.test.ts`).
 
 Dependencies:
 - `ManagedAccount` and `KiroAuthDetails` types from the account and auth model modules, outside this folder.
@@ -44,13 +44,13 @@ Dependencies:
 - Standard `fetch`/`Response` and the Node/Bun runtime for browser open and the callback server.
 
 Notes:
-- `index.ts` uses `export *`, so any new export in a submodule is public. Keep helpers unexported.
-- `ToastFunction` is declared in three files. Consider one shared declaration.
+- `index.ts` uses `export *`, so any new export in a submodule becomes public through the barrel. Keep helpers unexported.
+- `ToastFunction` is declared in three files. One shared declaration would remove the duplication.
 
 ## Subdirectories
 
-| Folder | Codemap | Contents |
-|---|---|---|
-| `request/` | [request/codemap.md](request/codemap.md) | Request interception, response shaping, error classification, retry |
-| `auth/` | [auth/codemap.md](auth/codemap.md) | Login flows, token refresh |
-| `account/` | [account/codemap.md](account/codemap.md) | Account selection, usage sync |
+| Directory | Responsibility | Link |
+|-----------|----------------|------|
+| `request/` | Request interception, response shaping, error classification, retry | [View Map](request/codemap.md) |
+| `auth/` | Login flows (IdC device flow, callback server) and token refresh | [View Map](auth/codemap.md) |
+| `account/` | Account selection and usage sync | [View Map](account/codemap.md) |

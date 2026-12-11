@@ -1,44 +1,40 @@
 # src/plugin/storage/
 ## Responsibility
-Persists Kiro managed accounts in a libsql (SQLite) file, `kiro.db`, under the opencode config dir (`%APPDATA%/opencode` on win32, else `$XDG_CONFIG_HOME` or `~/.config/opencode`). Owns schema creation, schema migrations, cross-process write locking, and account merge/dedupe rules.
-
-Files:
-- `sqlite.ts`: `KiroDatabase` class, `DB_PATH`, and the `kiroDb` singleton (`new KiroDatabase()` runs at import time).
-- `locked-operations.ts`: `withDatabaseLock`, `mergeAccounts`, `deduplicateAccounts`.
-- `migrations.ts`: `runMigrations` and six idempotent `migrate*` steps.
+Persistence layer for managed Kiro accounts. Owns the SQLite file (via `libsql`), schema creation, schema migrations, cross-process file locking around writes, and the merge/dedup rules that reconcile incoming account records with stored rows. Consumers outside this folder see one singleton, `kiroDb`, plus the `KiroDatabase` class.
 
 ## Design
-- Repository-style class. `KiroDatabase` wraps one connection and exposes intent-level methods: `upsertAccount`, `batchUpsertAccounts`, `deleteAccount`, `markAccountsUnhealthy`, `cleanupTestAndStaleAccounts`, `deleteStaleIdcDuplicates`, `getAccounts`.
-- Row mapping is two-way: `upsertAccountInternal` maps `ManagedAccount` camelCase to snake_case SQL params, and `rowToAccount` maps back. `rowToAccount` is `private` but used through `.map(this.rowToAccount)`, so `this` is unbound there. It works only because the method does not touch `this`.
-- Write path is read-merge-dedupe-write. Each write method reads all rows, merges in memory, dedupes by id, then rewrites every row inside `BEGIN IMMEDIATE` / `COMMIT`, with `ROLLBACK` on error. Full-table rewrite, so cost scales with account count (expected to be small).
-- Two-level concurrency control. `withDatabaseLock` takes a `proper-lockfile` lock on the db path (stale 10s, 5 retries with exponential backoff). SQLite `busy_timeout=5000` and `BEGIN IMMEDIATE` cover in-process and cross-process contention.
-- `mergeAccounts` takes the max of counters (`usedCount`, `limitCount`, `lastUsed`, `rateLimitResetTime`, `lastSync`). Health is resolved by `isPermanentError` from `../health`. A healthy incoming account clears `unhealthyReason`, `recoveryTime` and `failCount`.
-- `deduplicateAccounts` keeps one row per id, preferring the higher `lastUsed`, then the higher `expiresAt`.
-- Migrations run on every open. `init()` runs `CREATE TABLE IF NOT EXISTS`, then `runMigrations`. Each step checks `sqlite_master` or `PRAGMA table_info` before acting. Current steps, in order:
-  1. `migrateToUniqueRefreshToken`: merges duplicate refresh tokens, then creates a unique index.
-  2. `migrateRealEmailColumn`: rebuilds the table to drop `real_email`, or adds missing columns.
-  3. `migrateUsageTable`: folds the legacy `usage` table into `accounts`, then drops it.
-  4. `migrateStartUrlColumn`: adds `start_url`.
-  5. `migrateOidcRegionColumn`: adds `oidc_region` and backfills it from `region`.
-  6. `migrateDropRefreshTokenUniqueIndex`: drops that index and removes `(email, refresh_token)` duplicates, preferring non-`kiro-cli-sync-%` ids.
-- Lock file is `${dbPath}.lock`. `withDatabaseLock` creates the db file if missing.
+- **Singleton plus class.** `sqlite.ts` exports `class KiroDatabase` and a module-level `kiroDb = new KiroDatabase()` (line 264). The constructor takes `path` (default `DB_PATH`), so tests can open `:memory:` or a temp file.
+- **Path resolution.** `getBaseDir()` returns `%APPDATA%/opencode` on `win32`, otherwise `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. `DB_PATH = <base>/kiro.db`. Verified by reading lines 10–17.
+- **Schema.** `init()` runs `CREATE TABLE IF NOT EXISTS accounts (...)` with `id TEXT PRIMARY KEY`, then `runMigrations`. Columns include `is_healthy`, `unhealthy_reason`, `fail_count`, `recovery_time`, `rate_limit_reset`, `last_used`, `used_count`, `limit_count`, `last_sync`, `oidc_region`, `start_url`, `client_id`, `client_secret`, `profile_arn`, `refresh_token`, `access_token`, `expires_at`.
+- **WAL and busy retry.** `journal_mode = WAL` is set in a loop that retries `SQLITE_BUSY` up to 50 times with a 20 ms `Atomics.wait` sleep. `busy_timeout = 5000` is also set.
+- **Cross-process lock.** `withDatabaseLock(dbPath, fn)` in `locked-operations.ts` wraps `proper-lockfile` (`stale: 10000`, 5 retries, 100–1000 ms backoff, `realpath: false`). It creates the DB file if missing, takes the lock, runs `fn`, and releases in `finally`. A release failure is logged with `console.warn`, not thrown.
+- **Transactions.** Writes that touch several rows use `BEGIN IMMEDIATE` … `COMMIT`/`ROLLBACK`. Upserts use `INSERT ... ON CONFLICT(id) DO UPDATE`.
+- **Merge rules.** `mergeAccounts(existing, incoming)` keys by `id`. On collision it does the following:
+  - Takes the max of `lastUsed`, `usedCount`, `limitCount`, `rateLimitResetTime`, `lastSync`.
+  - **Permanent-error sticky rule:** `isPermanentError` (imported from `../health`) is checked on both the existing and incoming `unhealthyReason`. If either is permanent, `isHealthy` becomes `false`, unless the incoming record is healthy and has no permanent error (`incomingRecovered`), which clears the error and resets `failCount` to the incoming value.
+  - Otherwise `isHealthy` is `existing || incoming`, and `failCount` is the max.
+- **Dedup rule.** `deduplicateAccounts` keeps one row per `id`, preferring higher `lastUsed`, then higher `expiresAt`.
+- **Migrations.** `runMigrations` runs six steps in order: unique refresh-token index (creates and later drops `idx_refresh_token_unique`), `real_email` to `email` rebuild, `usage` table fold-in, `start_url` column add, `oidc_region` column add and backfill, and cleanup of duplicate `(email, refresh_token)` rows. Each step checks the current schema with `PRAGMA table_info` or `sqlite_master` before acting.
 
-## Flow (data in -> key calls -> data out)
-- In: `ManagedAccount` objects from the auth/plugin layer, or account ids and emails for deletes and health updates.
-- `upsertAccount` / `batchUpsertAccounts`: `withDatabaseLock` -> `getAccounts` + `rowToAccount` -> `mergeAccounts` -> `deduplicateAccounts` -> `BEGIN IMMEDIATE` -> `upsertAccountInternal` per row (`ON CONFLICT(id) DO UPDATE`) -> `COMMIT`.
-- `markAccountsUnhealthy(ids, reason)`: one transaction, sets `is_healthy=0`, `fail_count=10`, `rate_limit_reset=0`, `last_sync=now`. Returns early on an empty id list.
-- `cleanupTestAndStaleAccounts(staleDays=30)`: deletes placeholder/test emails and unhealthy `Account Suspended` / `ExpiredTokenException` rows past their recovery time. Returns the row-count delta.
-- `deleteStaleIdcDuplicates(canonicalId, email, profileArn)`: removes other `idc` rows with the same email+profile, plus `placeholder-%` rows for the same profile.
-- Out: `getAccounts()` returns raw rows (`any[]`). Callers that need `ManagedAccount` must map them themselves. `rowToAccount` is not exposed.
+## Flow
+1. **Open.** `new KiroDatabase(path)` creates the parent directory if needed, opens libsql, sets pragmas, runs `CREATE TABLE IF NOT EXISTS`, then `runMigrations`.
+2. **Read.** `getAccounts()` returns raw rows (`SELECT *`). `rowToAccount` (private) maps snake_case columns to `ManagedAccount` fields and converts `is_healthy` to a boolean.
+3. **Write.** `upsertAccount` and `batchUpsertAccounts` take `withDatabaseLock`, read all rows, and run `mergeAccounts(existing, incoming)`. They then run `deduplicateAccounts`, open `BEGIN IMMEDIATE`, call `upsertAccountInternal` per row, and commit. Any throw rolls back and rethrows.
+4. **Other writes.** `deleteAccount`, `markAccountsUnhealthy` (sets `is_healthy=0`, `fail_count=10`, `rate_limit_reset=0`), `cleanupTestAndStaleAccounts` (deletes test emails, `-placeholder+` emails, and suspended or expired rows past a cutoff, default 30 days), and `deleteStaleIdcDuplicates` each run under the lock.
+5. **Output.** Callers get `any[]` from `getAccounts` or `void`/`number` from write methods.
 
-## Integration (consumers and dependencies)
-- Depends on `libsql` (`Database`, `pragma`, `exec`, `prepare`), `node:fs`, `node:os`, `node:path`, `proper-lockfile`.
-- Depends on `../types` (`ManagedAccount`) and `../health` (`isPermanentError`, used by `mergeAccounts`).
-- Consumers: the plugin's account-management code imports `kiroDb` or constructs `KiroDatabase(path)` directly, and reads `DB_PATH`. Exact call sites were not traced in this pass.
-- Tests: none found in this folder. Migrations and merge rules have no direct coverage here.
+Observed in the code, not changed:
+- `upsertAccount` and `batchUpsertAccounts` read the table before `BEGIN IMMEDIATE`. The file lock covers this, so only other `withDatabaseLock` users are protected. Direct `kiroDb` usage without the lock is not guarded.
+- `deduplicateAccounts` runs after `mergeAccounts`. `mergeAccounts` already dedups by `id` through its Map, so the second pass has no effect on the upsert path. This was verified by reading the code, not by a test run.
+- `migrateRealEmailColumn` catches errors and calls `ROLLBACK` without rethrowing. A failed table rebuild is silent.
 
-Risks noted while reading (not changed):
-- `migrateRealEmailColumn` swallows errors in its `catch`, with no rethrow. The table rebuild can fail silently.
-- `withDatabaseLock` builds the dir with `lastIndexOf('/')`, which breaks on win32 paths.
-- `rowToAccount` depends on not using `this`.
-- The `kiroDb` singleton opens the DB on import.
+## Integration
+Verified by grepping imports across `src/`:
+- **Consumers of `kiroDb`:**
+  - `src/plugin/accounts.ts`: `getAccounts`, `upsertAccount`, `deleteAccount`, `batchUpsertAccounts`, `cleanupTestAndStaleAccounts`.
+  - `src/plugin/sync/kiro-cli.ts`: `getAccounts`, `upsertAccount`, `deleteStaleIdcDuplicates`, `markAccountsUnhealthy`.
+  - `src/infrastructure/database/account-repository.ts`: `getAccounts`, `upsertAccount`, `deleteAccount`, `batchUpsertAccounts`.
+- **Test consumers:** `src/__tests__/cleanup.test.ts` constructs `new KiroDatabase(':memory:')` and mocks `withDatabaseLock`. `src/__tests__/sqlite-concurrency.test.ts` runs `new KiroDatabase(path)` in a child process. Several other tests mock the whole `kiroDb` object.
+- **Dependencies:** `libsql` (native), `proper-lockfile`, `../health` (`isPermanentError`), `../types` (`ManagedAccount`), and `node:fs`, `node:os`, `node:path`.
+- **Environment:** `XDG_CONFIG_HOME` and `APPDATA` affect `DB_PATH`. `KIROCLI_DB_PATH` is a separate variable, read by `src/plugin/sync/kiro-cli-parser.ts`, and points at the kiro-cli source database, not at this storage.
+- **Not verified:** whether the `sqlite.ts` change that prompted this update touched any behavior. I did not run `git diff` or the tests.

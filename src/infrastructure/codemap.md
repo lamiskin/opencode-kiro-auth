@@ -2,30 +2,31 @@
 
 ## Responsibility
 
-Container folder for the infrastructure layer. It holds no TypeScript source files of its own. Its two subfolders hold the concrete adapters: `transformers/` converts provider streams and payloads into internal message and tool shapes, and `database/` persists account and cache state. Consumers import from the subfolders directly.
+Container folder for the infrastructure layer. It has no TypeScript source files of its own. Two subfolders hold the concrete adapters: `transformers/` maps provider stream events and payloads into internal message and tool-call shapes, and `database/` provides account persistence and an in-memory account cache. Consumers import from the subfolders directly.
 
-## Design (patterns, abstractions, interfaces)
+## Design
 
-- No module-level exports at this level, so there is no facade or barrel file. Each subfolder is its own unit with its own codemap.
-- Separation by concern: transformation (pure data mapping) in `transformers/`, persistence (I/O and caching) in `database/`.
-- Subfolder details are not repeated here. See the linked codemaps for patterns, interfaces, and named functions.
+- No barrel or facade at this level. Each subfolder is its own unit with its own codemap.
+- Separation by concern: pure data mapping in `transformers/`, I/O and caching in `database/`.
+- Details (patterns, interfaces, functions) live in the subfolder codemaps, not repeated here.
 
-## Flow (data in -> key calls -> data out)
+## Flow
 
-- Inbound: raw provider events or account records enter through the caller in the application layer.
-- Transform path: `transformers/` modules map provider events and payloads into internal message and tool-call structures.
-- Persist path: `database/` modules read and write account records and cache entries.
-- Outbound: transformed messages and persisted account data return to the caller. This folder performs no orchestration of its own.
+- Inbound: raw provider events (AWS event-stream buffers, bracket-style tool calls) or account rows enter via callers in the plugin, core and adapter layers.
+- Transform path: `transformers/` modules turn those events and payloads into internal message, history and tool-call structures.
+- Persist path: `database/` reads and writes account records through `kiroDb`, with a TTL cache in front (`AccountRepository` -> `AccountCache`).
+- Outbound: transformed messages and account objects return to the caller. This folder does no orchestration.
 
-## Integration (consumers and dependencies)
+## Integration
 
-- Consumers: application and plugin layers that call the transformers and the account repository and cache.
-- Dependencies: the subfolders depend on shared types and, for `database/`, on the local persistence backend. This level adds no external dependency.
-- Changes to subfolder interfaces affect the consumers above. This level has no independent contract to version.
+- Transformer consumers (verified by grep): `src/plugin/request.ts`, `src/plugin/response.ts`, `src/plugin/streaming/*` (stream-transformer, sdk-stream-transformer, stream-parser), `src/core/request/response-handler.ts`, and several tests under `src/__tests__/`.
+- Database consumers (verified by grep): `src/runtime.ts`, `src/adapters/v1.ts`, `src/tools.ts`, `src/usage.ts`, and type-only imports of `AccountRepository` in `src/core/auth/*`, `src/core/account/*`, `src/core/request/*`.
+- External dependency: `database/` imports `plugin/storage/sqlite.js` (`kiroDb`). This level adds none.
+- Interface changes in either subfolder reach the consumers above. This level has no separate contract.
 
 ## Subdirectories
 
-| Path | Role | Codemap |
-| --- | --- | --- |
-| `transformers/` | Provider event and payload to internal message and tool shapes | [transformers/codemap.md](transformers/codemap.md) |
-| `database/` | Account repository and account cache | [database/codemap.md](database/codemap.md) |
+| Directory | Responsibility | Link |
+|-----------|----------------|------|
+| `transformers/` | Provider event and payload to internal message and tool-call shapes | [View Map](transformers/codemap.md) |
+| `database/` | Account repository (read-through, write-through) and TTL account cache | [View Map](database/codemap.md) |

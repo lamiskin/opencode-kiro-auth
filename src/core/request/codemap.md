@@ -1,53 +1,67 @@
 # src/core/request/
 ## Responsibility
-Runs one Kiro API call end to end: picks an account, refreshes its token, builds the SDK request, sends `GenerateAssistantResponseCommand`, retries or fails over on errors, and converts the reply to an OpenAI-shaped `Response`. Files:
-- `request-handler.ts`: `RequestHandler`, the orchestrator and retry loop.
-- `error-handler.ts`: `ErrorHandler`, per-HTTP-status policy (returns retry/switch/refresh decisions).
-- `retry-strategy.ts`: `RetryStrategy`, iteration and timeout budget.
-- `response-handler.ts`: `ResponseHandler`, SSE and non-streaming response builders.
+Runs one Kiro API call end to end: selects a healthy account, refreshes its token, builds the SDK command, sends `GenerateAssistantResponseCommand`, applies per-status retry and failover policy, and converts the SDK reply to an OpenAI-shaped `Response`. Files:
+- `request-handler.ts`: `RequestHandler`, the orchestrator, retry loop, and re-auth coordination.
+- `error-handler.ts`: `ErrorHandler`, per-HTTP-status policy (`handle()` for status errors, `handleNetworkError()` for transport errors). Returns decision objects and performs in-place sleeps.
+- `retry-strategy.ts`: `RetryStrategy`, iteration cap and wall-clock timeout (`createContext()`, `shouldContinue()`).
+- `response-handler.ts`: `ResponseHandler`, the public `handleSdkSuccess()` plus private `handleSdkStreaming()` (SSE) and `handleSdkNonStreaming()` (one `chat.completion` JSON).
 
-## Design (patterns, abstractions, interfaces)
-- Composition: `RequestHandler` owns `AccountSelector`, `TokenRefresher`, `UsageTracker`, `ErrorHandler`, `ResponseHandler`, `RetryStrategy`, built in its constructor.
-- Global FIFO mutex: `private static kiroRequestQueue` (Promise chain) in `enqueueKiroRequest()` serializes all Kiro requests process-wide.
-- Two entry points: `handle(input, init)` passes non-Kiro URLs (not matching `KIRO_API_PATTERN`) straight to `fetch`. `handleForced()` skips the pattern check for the v2 loopback proxy.
-- Re-auth is deduplicated: `triggerReauth()` shares `reauthInFlight`, and a 60 s cooldown (`REAUTH_FAILURE_COOLDOWN_MS`) follows a failure. `performReauth()` calls `port.reauthorize()` (HostPort), then reloads accounts via `repository.findAll()` after `invalidateCache()`.
-- Error policy is data, not control flow: `ErrorHandler.handle()` returns `{ shouldRetry, newContext, switchAccount, forceRefresh }`. The loop in `handleKiroRequest()` acts on those flags. The 500 path sleeps internally (1s, 2s, 4s, 8s), then marks the account unhealthy after 5 failures.
-- Retry budget: `RetryStrategy.shouldContinue()` increments `iterations` on every loop pass, including `continue` paths, and checks `request_timeout_ms` from `createContext()`.
-- Logging is opt-in: `logSdkRequest/logSdkResponse/logSdkError` run only when `enable_log_api_request` is on. Content is redacted when `log_redact_content` is set. `logSdkError` strips auth, cookie, token, and secret headers.
-- `ResponseHandler` comment says `handleSuccess/handleStreaming/handleNonStreaming` are dead code. Those methods do not exist in the file. The comment is stale.
+## Design
+- Composition: `RequestHandler`'s constructor builds `AccountSelector`, `TokenRefresher`, `ErrorHandler`, `ResponseHandler`, `UsageTracker`, and `RetryStrategy` from `AccountManager`, `KiroConfig`, `AccountRepository`, and an optional `HostPort`.
+- Process-wide FIFO queue: `private static kiroRequestQueue` and `enqueueKiroRequest()` chain each call behind the previous one. The lock is released when `run()` returns the `Response`, so it covers account selection, the send, and response construction. It does not cover consumption of a streaming body.
+- Two entry points: `handle(input, init)` sends non-matching URLs (not `KIRO_API_PATTERN`) straight to `fetch`. `handleForced()` skips that check for the v2 loopback proxy (`src/adapters/v2.ts`).
+- Error policy is data, not control flow. `ErrorHandler.handle()` returns `{ shouldRetry, newContext?, switchAccount?, forceRefresh? }`, and `handleKiroRequest()`'s loop acts on the flags. `RequestContext` is `{ retry, bearerRetried? }`.
+- Sleeps live inside `ErrorHandler`: 500 uses `1000 * 2^(failCount-1)` ms, so 1s, 2s, 4s, 8s. The fifth failure calls `markUnhealthy()` and returns `switchAccount`. 429 uses `markRateLimited()`, and it switches account when more than one account exists. Otherwise it sleeps `retry-after`.
+- Retry budget: `RetryStrategy.shouldContinue()` increments `context.iterations` on every pass and checks `max_request_iterations` and `request_timeout_ms`. The loop calls it at the top of each pass, so `continue` paths count too.
+- Re-auth (`private port?: HostPort`):
+  - `triggerReauth(allowResyncPrecheck)` shares one in-flight promise (`reauthInFlight`). After a failed attempt it sets `lastFailedReauthAt`, and a 60 s cooldown (`REAUTH_FAILURE_COOLDOWN_MS`) follows. During cooldown it notifies an error and returns false.
+  - `performReauth(allowResyncPrecheck)`:
+    - If `allowResyncPrecheck` is true, it first calls `resyncFromKiroCliAndCheck()`. That runs `syncFromKiroCli()` when `auto_sync_kiro_cli` is set, then `recheckSelectable()`. Success returns true without calling the host.
+    - Otherwise it calls `port.reauthorize()`, then `recheckSelectable()`.
+    - Any thrown error is logged and returns false.
+  - `recheckSelectable()` invalidates the repository cache, reloads `findAll()`, re-adds each account to `AccountManager`, then checks `hasSelectableAccount()`. That method requires healthy, non-permanent, and not rate-limited.
+  - The two callers differ by `allowResyncPrecheck`:
+    - `true` when `allAccountsPermanentlyUnhealthy()`. A false result throws "All accounts are permanently unhealthy".
+    - `false` when `selectHealthyAccount` rejects with "reauth required". A false result throws "All accounts are unhealthy or rate-limited". A true result sets `acc = null`, which goes through the null-account backoff.
+- Logging is opt-in. `logSdkRequest`, `logSdkResponse`, and `logSdkError` run only when `enable_log_api_request` is set. `log_redact_content` redacts request content. `logSdkError` drops auth, token, cookie, and secret headers.
 
 ## Flow (data in -> key calls -> data out)
-In: `(url, init)`. `init.body` is an OpenAI-style JSON body. Headers `x-kiro-session` (fallback `x-opencode-session-id`), `x-kiro-agent`, `x-kiro-kind` form the tag.
-1. `handleKiroRequest()` parses the body. Model comes from the URL (`models/<id>`), then `body.model`, then `claude-sonnet-4-5`. `think` and `budget` come from thinkingConfig.
+In: `(url, init)`. `init.body` is an OpenAI-style JSON body. Headers `x-kiro-session` (fallback `x-opencode-session-id`), `x-kiro-agent`, and `x-kiro-kind` form the log tag. `creditKeyFor(sessionID)` is the credit key.
+1. `handleKiroRequest()` resets the credit turn for a new user message. The model comes from the URL (`models/<id>`), then `body.model`, then `claude-sonnet-4-5`. `think` and `budget` come from `thinkingConfig`.
 2. Loop:
    - `retryStrategy.shouldContinue()`.
-   - If `allAccountsPermanentlyUnhealthy()`, call `triggerReauth()`.
-   - `accountSelector.selectHealthyAccount(notify)`. If null, back off `min(1000 * 2^n, 10000)` ms.
-   - `tokenRefresher.refreshIfNeeded()`. If refreshed, sleep 500 ms and continue.
-   - `toAuthDetails(acc)` (read after refresh), then `refreshContextWindowSizes(auth)`.
-   - `prepareSdkRequest()` -> `transformToSdkRequest(body, model, auth, think, budget, notify, effort/autoEffort, capOverride, max_history_entries)`.
-   - `createSdkClient(auth, region, effort, isOpenAI)`, then `client.send(GenerateAssistantResponseCommand)`.
-3. Success: `handleSuccessfulRequest()` clears fail state (non-permanent), `usageTracker.syncUsage()`, then `responseHandler.handleSdkSuccess()`.
+   - If `allAccountsPermanentlyUnhealthy()`, call `triggerReauth(true)`.
+   - `accountSelector.selectHealthyAccount(notify)`. A null result sleeps `min(1000 * 2^n, 10000)` ms.
+   - `tokenRefresher.refreshIfNeeded()`. If it refreshed the account, sleep 500 ms and continue.
+   - `toAuthDetails(acc)` is read after the refresh. Then `refreshContextWindowSizes(auth)`.
+   - `prepareSdkRequest()` calls `transformToSdkRequest(...)` with `effort`, `auto_effort_mapping`, `capOverride`, and `max_history_entries`.
+   - `createSdkClient(auth, region, effort, isOpenAIModel)`, then `client.send(GenerateAssistantResponseCommand)`.
+3. Success: `handleSuccessfulRequest()` clears fail state unless the error is permanent. Then `usageTracker.syncUsage()`, then `responseHandler.handleSdkSuccess()`.
 4. Failure with HTTP status:
-   - 403 with bearer-invalid text, first time: `forceRefresh`, then continue.
-   - Otherwise `errorHandler.handle(e, mockResponse, ...)`. Retry, or fall through.
-   - `input is too long`: reactive history trim once (`capOverride = max(10, 0.6 * len)`), else a 400 JSON `context_length_exceeded` Response.
+   - 403 with the bearer-invalid message and `!bearerRetried`: `tokenRefresher.forceRefresh()`, then continue.
+   - Otherwise `errorHandler.handle()`. If it returns `shouldRetry`, apply `newContext` and `forceRefresh`, then continue.
+   - `input is too long`: one reactive history trim (`capOverride = max(10, 0.6 * len)`) when `history_trim_on_overflow` is on. Otherwise return a 400 JSON `context_length_exceeded` Response.
    - Other: throw `Kiro Error: <status> - <msg>`.
-5. No status: `errorHandler.handleNetworkError()`, retry on `ECONNRESET|ETIMEDOUT|ENOTFOUND|network|fetch failed`, else rethrow.
+5. No status: `errorHandler.handleNetworkError()` retries on `ECONNRESET|ETIMEDOUT|ENOTFOUND|network|fetch failed` with exponential delay. Otherwise rethrow.
 
-Out: `Response`. Streaming is `text/event-stream` with `data: <chunk>` lines from `transformSdkStream()`, ending in `data: [DONE]`. Non-streaming is one `chat.completion` JSON. Tool calls are accumulated by `toolUseId` and names restored via `restoreToolName()`. Metering appends `\n\n_Credits Used: X.XX_` on the final step of a turn only, showing the turn's total credits (tool-call steps add to the running total, see `plugin/credits-footer.ts`). Token usage falls back to `estimateTokens()` plus `getContextWindowSize()` when Kiro sends no `tokenUsage`.
+Out: `Response`.
+- Streaming: `text/event-stream`. Each chunk is `data: <json>` from `transformSdkStream()`, ending with `data: [DONE]`. Usage is logged when the stream ends.
+- Non-streaming: one `chat.completion` JSON. Tool calls are accumulated by `toolUseId`, and names are restored with `restoreToolName()`. Credits are appended as `_Credits Used: X.XX_` on the final step only (`addStepCredits(..., hasToolCalls)`). Token usage falls back to `estimateTokens()` plus `getContextWindowSize()` when Kiro sends no `tokenUsage`.
 
 ## Integration (consumers and dependencies)
 Consumers:
-- `src/adapters/v2.ts` calls `handleForced()`.
-- The plugin fetch interceptor calls `handle()`. I did not verify this call site in this pass.
+- `src/adapters/v2.ts` calls `handleForced()`. Verified by reading the file's call site earlier in the codemap; I did not reopen that file in this pass.
+- The plugin fetch interceptor calls `handle()`. Not verified in this pass.
 
-Dependencies:
-- `../account/account-selector` (`AccountSelector`), `../account/usage-tracker` (`UsageTracker`), `../auth/token-refresher` (`TokenRefresher`).
+Dependencies (verified from the import lists of `request-handler.ts`, `error-handler.ts`, `response-handler.ts`, and `retry-strategy.ts`):
+- `../account/account-selector`, `../account/usage-tracker`, `../auth/token-refresher`.
 - `../../plugin/accounts` (`AccountManager`: `getAccounts`, `markUnhealthy`, `markRateLimited`, `toAuthDetails`, `addAccount`, `getAccountCount`).
 - `../../infrastructure/database/account-repository` (`AccountRepository`: `save`, `batchSave`, `findAll`, `invalidateCache`).
 - `../../plugin/request` (`transformToSdkRequest`), `../../plugin/sdk-client` (`createSdkClient`), `../../plugin/streaming/sdk-stream-transformer` (`transformSdkStream`), `../../infrastructure/transformers/tool-transformer` (`restoreToolName`).
-- `../../plugin/health` (`isPermanentError`), `../../plugin/models` (`refreshContextWindowSizes`, `getContextWindowSize`), `../../plugin/response` (`estimateTokens`), `../../plugin/sync/kiro-cli` (`syncFromKiroCli`), `../../plugin/logger`, `../../plugin/effort`.
-- `../../host/port` (`HostPort`: `notify`, `reauthorize`).
+- `../../plugin/health` (`isPermanentError`), `../../plugin/models` (`refreshContextWindowSizes`, `getContextWindowSize`), `../../plugin/response` (`estimateTokens`), `../../plugin/sync/kiro-cli` (`syncFromKiroCli`), `../../plugin/credits-footer`, `../../plugin/effort` (`isOpenAIModel`), `../../plugin/logger`.
+- `../../host/port.js` (`HostPort`: `notify`, `reauthorize`).
 
-Shape note: the 403 bearer-invalid retry exists in both `request-handler.ts` (before `errorHandler`) and `error-handler.ts`. The request-handler check runs first, so the error-handler branch is only reached for the `bearerRetried` flag path.
+Notes:
+- The 403 bearer-invalid retry appears in both `request-handler.ts` and `error-handler.ts`. The request-handler check runs first while `bearerRetried` is false. Once that flag is true, the error-handler branch sets `isPermanent` and does not retry.
+- `response-handler.ts` line 16-17 says `handleSuccess/handleStreaming/handleNonStreaming` are dead code. Those names do not exist. The live methods are `handleSdkStreaming` and `handleSdkNonStreaming`, both used by `handleSdkSuccess`. The comment is stale.
+- Not verified: whether `ErrorHandler` or `RequestHandler` uses the `config` fields beyond those listed. `KiroConfig` and `ErrorHandlerConfig` are read as structural types only.
