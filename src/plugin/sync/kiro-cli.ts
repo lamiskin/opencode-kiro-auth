@@ -60,6 +60,8 @@ export async function syncFromKiroCli() {
     const deviceReg = safeJsonParse(deviceRegRow?.value)
     const regCreds = deviceReg ? findClientCredsRecursive(deviceReg) : {}
     const syncedAccounts: SyncedCliAccount[] = []
+    // Stale-marking only runs when this pass imported a login; skipped-current rows still count as present.
+    let importedAny = false
 
     for (const row of rows) {
       if (row.key.includes(':token')) {
@@ -205,6 +207,7 @@ export async function syncFromKiroCli() {
           sameRegistration
         ) {
           logger.debug('Kiro CLI sync: stored account is current; skipping', { id })
+          syncedAccounts.push({ id, email: resolvedEmail, authMethod, clientId, profileArn })
           continue
         }
 
@@ -277,6 +280,7 @@ export async function syncFromKiroCli() {
           clientId,
           profileArn
         })
+        importedAny = true
 
         if (authMethod === 'idc' && profileArn) {
           await kiroDb.deleteStaleIdcDuplicates(id, resolvedEmail, profileArn)
@@ -284,7 +288,9 @@ export async function syncFromKiroCli() {
       }
     }
 
-    const staleIds = getStaleKiroCliAccountIds(kiroDb.getAccounts(), syncedAccounts)
+    const staleIds = importedAny
+      ? getStaleKiroCliAccountIds(kiroDb.getAccounts(), syncedAccounts)
+      : []
     if (staleIds.length > 0) {
       await kiroDb.markAccountsUnhealthy(staleIds, STALE_CLI_ACCOUNT_REASON)
       logger.warn('Kiro CLI sync: deactivated stale cached accounts', { count: staleIds.length })
