@@ -162,7 +162,7 @@ describe('RequestHandler re-auth resync recovery', () => {
     expect(response.status).toBe(200)
     expect(getReauthorizeCalls()).toBe(0)
     expect(syncFromKiroCliCalls).toBe(1)
-    expect(accountManager.getAccounts()[0].isHealthy).toBe(true)
+    expect(accountManager.getAccounts()[0]?.isHealthy).toBe(true)
   })
 
   test('falls through to the host reauthorize when resync alone finds nothing usable, and surfaces its failure', async () => {
@@ -199,7 +199,7 @@ describe('RequestHandler re-auth resync recovery', () => {
 
     expect(response.status).toBe(200)
     expect(getReauthorizeCalls()).toBe(0)
-    expect(accountManager.getAccounts()[0].isHealthy).toBe(true)
+    expect(accountManager.getAccounts()[0]?.isHealthy).toBe(true)
   })
 
   test('rate-limited accounts fail fast through the reauth-required path without a Kiro CLI resync', async () => {
