@@ -7,6 +7,7 @@ import { join } from 'node:path'
 // Captured upserts stand in for kiro.db; rows are returned in the snake_case
 // shape the sync reads back through kiroDb.getAccounts().
 let stored: any[] = []
+let marked: string[][] = []
 const toRow = (a: any) => ({
   id: a.id,
   email: a.email,
@@ -33,7 +34,9 @@ mock.module('../plugin/storage/sqlite.js', () => ({
       stored.push({ ...a })
     },
     deleteStaleIdcDuplicates: async () => {},
-    markAccountsUnhealthy: async () => {}
+    markAccountsUnhealthy: async (ids: string[]) => {
+      marked.push(ids)
+    }
   }
 }))
 mock.module('../plugin/usage.js', () => ({
@@ -103,6 +106,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'kiro-sync-region-'))
   process.env.KIROCLI_DB_PATH = join(dir, 'data.sqlite3')
   stored = []
+  marked = []
 })
 
 afterEach(() => {
@@ -263,5 +267,39 @@ describe('syncFromKiroCli IdC regions', () => {
     const synced = stored.find((a) => a.id !== 'existing-row')
     expect(synced?.region).toBe('eu-central-1')
     expect(synced?.oidcRegion).toBe('ap-southeast-2')
+  })
+
+  test('a current, skipped CLI login is not marked stale by another login imported in the same pass', async () => {
+    const otherArn = 'arn:aws:codewhisperer:us-east-1:123456789012:profile/OTHERPROFILE'
+    // Pinned so the primary row's cliExpiresAt is byte-identical across both passes;
+    // otherwise Date.now() drift inside idcToken() would make it look newer than the
+    // stored row and it would never hit the "current; skipping" branch at all.
+    const primaryExpiresAt = new Date(Date.now() + 3600000).toISOString()
+    const seedBothRows = (altExpiresAt: number) => {
+      rmSync(join(dir, 'data.sqlite3'), { force: true })
+      seedCliDb([
+        ['kirocli:odic:device-registration', registration('client-new')],
+        ['kirocli:odic:token', idcToken({ expires_at: primaryExpiresAt })],
+        [
+          'kirocli:odic:token-alt',
+          idcToken({ profile_arn: otherArn, expires_at: new Date(altExpiresAt).toISOString() })
+        ]
+      ])
+    }
+
+    seedBothRows(Date.now() + 3600000)
+    await syncFromKiroCli()
+    expect(stored).toHaveLength(2)
+    const primaryId = stored.find((a) => a.profileArn !== otherArn)!.id
+
+    // Only the alt row moves forward; the primary row's expiry is pinned identical,
+    // so it's skipped as "current" while the alt row is re-imported.
+    marked = []
+    seedBothRows(Date.now() + 7200000)
+    await syncFromKiroCli()
+
+    expect(stored).toHaveLength(2)
+    expect(marked.flat()).not.toContain(primaryId)
+    expect(stored.find((a) => a.id === primaryId)?.isHealthy).toBe(true)
   })
 })
