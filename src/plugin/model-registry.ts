@@ -139,12 +139,6 @@ export const MODEL_CAPABILITIES: Record<string, ModelCapabilities> = {
     modalities: MULTIMODAL,
     thinking: true
   },
-  'claude-fable-5-1': {
-    name: 'Claude Fable 5.1',
-    limit: CONTEXT_1M,
-    modalities: MULTIMODAL,
-    thinking: true
-  },
 
   // Grok
   'grok-4-7': {

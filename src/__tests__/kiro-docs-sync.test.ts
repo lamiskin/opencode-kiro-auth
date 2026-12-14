@@ -19,7 +19,6 @@ const KIRO_DOCS_MODELS = [
   { id: 'claude-sonnet-5-5', context: 1000000, rate: '1.3x', hasThinking: true, isOpenAI: false },
   { id: 'claude-sonnet-4-6', context: 1000000, rate: '1.3x', hasThinking: true, isOpenAI: false },
   { id: 'claude-sonnet-4-5', context: 200000, rate: '1.3x', hasThinking: true, isOpenAI: false },
-  { id: 'claude-fable-5-1', context: 1000000, rate: '6x', hasThinking: true, isOpenAI: false },
   { id: 'claude-haiku-4-5', context: 200000, rate: '0.4x', hasThinking: false, isOpenAI: false },
   // Two-tier pricing for Haiku 5.5: ≤100K at 0.06x, >100K at 0.3x. Rate shown is short-context tier.
   { id: 'claude-haiku-5-5', context: 1000000, rate: '0.06x', hasThinking: true, isOpenAI: false },

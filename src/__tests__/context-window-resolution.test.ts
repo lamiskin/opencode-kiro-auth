@@ -22,8 +22,6 @@ describe('context window resolution', () => {
         'claude-sonnet-5-thinking',
         'claude-sonnet-5-5',
         'claude-sonnet-5-5-thinking',
-        'claude-fable-5-1',
-        'claude-fable-5-1-thinking',
         'claude-haiku-5-5',
         'claude-haiku-5-5-thinking',
         'gpt-5.6-sol',
@@ -89,7 +87,6 @@ describe('context window resolution', () => {
       // Base 1M Clauds should return 1M from static fallback
       expect(getContextWindowSize('claude-opus-5')).toBe(1000000)
       expect(getContextWindowSize('claude-sonnet-5')).toBe(1000000)
-      expect(getContextWindowSize('claude-fable-5-1')).toBe(1000000)
 
       // Base 200K Clauds should return 200K
       expect(getContextWindowSize('claude-opus-4-5')).toBe(200000)

@@ -84,10 +84,6 @@ const BUNDLED_MODEL_CATALOG: ModelCatalogEntry[] = [
   { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', rate: '1.3x', context: 200000 },
   { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', rate: '1.3x', context: 200000 },
 
-  // Claude Fable
-  { id: 'claude-fable-5-1', name: 'Claude Fable 5.1', rate: '6x', context: 1000000 },
-  { id: 'claude-fable-5.1', name: 'Claude Fable 5.1', rate: '6x', context: 1000000 },
-
   // Claude Haiku
   { id: 'auto', name: 'Auto', rate: '1.0x', context: 200000 },
   { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', rate: '0.4x', context: 200000 },
@@ -192,12 +188,6 @@ const BUNDLED_MODEL_CATALOG: ModelCatalogEntry[] = [
     id: 'claude-opus-5-5-thinking',
     name: 'Claude Opus 5.5 Thinking',
     rate: '2.0x',
-    context: 1000000
-  },
-  {
-    id: 'claude-fable-5-1-thinking',
-    name: 'Claude Fable 5.1 Thinking',
-    rate: '6x',
     context: 1000000
   },
 

@@ -15,7 +15,6 @@ const XHIGH_MODELS = [
   'claude-opus-5-5-thinking',
   'claude-sonnet-5-thinking',
   'claude-sonnet-5-5-thinking',
-  'claude-fable-5-1-thinking',
   'gpt-5.6-sol-thinking',
   'gpt-5.6-terra-thinking',
   'gpt-5.6-luna-thinking',
@@ -58,7 +57,6 @@ describe('model registry', () => {
       'claude-sonnet-4-6-thinking',
       'claude-sonnet-5-thinking',
       'claude-sonnet-5-5-thinking',
-      'claude-fable-5-1-thinking',
       'kimi-k3-thinking'
     ]
     expect(thinkingIDs.sort()).toEqual(expectedThinking.sort())
