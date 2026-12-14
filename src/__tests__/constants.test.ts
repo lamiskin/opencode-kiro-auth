@@ -20,8 +20,6 @@ describe('isLongContextModel', () => {
       'claude-sonnet-5-thinking',
       'claude-sonnet-5-5',
       'claude-sonnet-5-5-thinking',
-      'claude-fable-5-1',
-      'claude-fable-5-1-thinking',
       'claude-haiku-5-5',
       'claude-haiku-5-5-thinking',
       'gpt-5.6-sol',

@@ -123,9 +123,6 @@ export const MODEL_MAPPING: Record<string, string> = {
   'claude-opus-5-thinking': 'claude-opus-5',
   'claude-opus-5-5': 'claude-opus-5.5',
   'claude-opus-5-5-thinking': 'claude-opus-5.5',
-  // Claude Fable
-  'claude-fable-5-1': 'claude-fable-5.1',
-  'claude-fable-5-1-thinking': 'claude-fable-5.1',
   // Auto
   auto: 'auto',
   // Open weight models
@@ -168,7 +165,7 @@ const EXPLICIT_1M_IDS = new Set(Object.keys(MODEL_MAPPING).filter((k) => k.inclu
 
 /**
  * Base IDs that have 1M context (non-explicit -1m variants, non-capped companions).
- * Derived from MODEL_MAPPING: Claude opus-4-6+ / sonnet-4-6+ / fable-5-1 / haiku-5-5,
+ * Derived from MODEL_MAPPING: Claude opus-4-6+ / sonnet-4-6+ / haiku-5-5,
  * and GPT-5.6 base IDs (the -272k companions are capped).
  */
 function generateBase1MClaude(): Set<string> {
@@ -188,10 +185,6 @@ function generateBase1MClaude(): Set<string> {
     }
     // Claude Sonnet 4.6+ and 5+ have 1M context
     if (key.startsWith('claude-sonnet-4-6') || key.startsWith('claude-sonnet-5')) {
-      base1m.add(key)
-    }
-    // Claude Fable 5.1+ has 1M context
-    if (key.startsWith('claude-fable-5-1')) {
       base1m.add(key)
     }
     // Claude Haiku 5.5 has 1M context (the -100k companion is capped)

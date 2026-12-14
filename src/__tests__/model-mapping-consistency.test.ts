@@ -45,7 +45,6 @@ describe('model-mapping-consistency', () => {
         'claude-sonnet-5',
         'claude-opus-4-8',
         'claude-opus-5',
-        'claude-fable-5-1',
         'auto',
         'deepseek-3.2',
         'qwen3-coder-next',
@@ -79,8 +78,7 @@ describe('model-mapping-consistency', () => {
         'claude-sonnet-4-6',
         'claude-sonnet-5',
         'claude-opus-4-8',
-        'claude-opus-5',
-        'claude-fable-5-1'
+        'claude-opus-5'
       ]
 
       for (const model of claudeModels) {
