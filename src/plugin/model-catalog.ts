@@ -34,7 +34,6 @@ let activeCatalog = new Map<string, ModelCatalogEntry>()
 
 /**
  * Bundled fallback data extracted from kiro.dev/docs/models.md
- * Last updated: November 2026
  * This serves as a fallback when the remote fetch fails.
  *
  * Includes both hyphenated and dot-notation variants to handle all model ID formats.
