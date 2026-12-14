@@ -154,6 +154,25 @@ Some text without a table.
       const catalog = parseModelsMarkdown(markdown)
     })
 
+    test('warns when a starred row has no TIERS entry, and keeps the flat rate', () => {
+      const warn = spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const markdown = `
+| Model | Context | Cost |
+|-------|:-------:|:----:|
+| **GPT 6 Luna** | 1M | 0.2x* |
+`
+        const catalog = parseModelsMarkdown(markdown)
+
+        expect(catalog.get('gpt-6-luna')?.rate).toBe('0.2x')
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('GPT 6 Luna has two-tier pricing (*) but no TIERS entry')
+        )
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
     test('parses any K or M context size', () => {
       expect(parseContextTokens('11M')).toBe(11000000)
       expect(parseContextTokens('1.0M')).toBe(1000000)
